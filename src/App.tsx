@@ -1,5 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { Share2, AlertCircle, CheckCircle2, Download, Copy, Phone, User, MessageSquare, Info, ShieldAlert } from 'lucide-react';
+import { 
+  Share2, 
+  AlertCircle, 
+  CheckCircle2, 
+  Download, 
+  Copy, 
+  Phone, 
+  User, 
+  MessageSquare, 
+  Info, 
+  ExternalLink,
+  Sparkles,
+  ClipboardCheck
+} from 'lucide-react';
 
 interface ShareDiagnostics {
   isSecureContext: boolean;
@@ -16,7 +29,7 @@ export default function App() {
     'Hi Rahul Sharma, hope you are doing well! Please have a look at this information.'
   );
 
-  const [isSharing, setIsSharing] = useState<boolean>(false);
+  const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error' | 'info' | 'warning';
     text: string;
@@ -30,10 +43,11 @@ export default function App() {
     tested: false,
   });
 
-  const [showFallbackOptions, setShowFallbackOptions] = useState<boolean>(false);
   const [copiedText, setCopiedText] = useState<boolean>(false);
+  const [imageCopied, setImageCopied] = useState<boolean>(false);
 
   const posterPath = '/campaign-poster.png';
+  const cleanPhone = whatsappNumber.replace(/[^0-9]/g, '');
 
   // Check Web Share API capabilities on mount
   useEffect(() => {
@@ -45,7 +59,6 @@ export default function App() {
 
       if (hasCanShare) {
         try {
-          // Test with a dummy 1x1 png blob to check if browser accepts files
           const testBlob = new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'image/png' });
           const testFile = new File([testBlob], 'test.png', { type: 'image/png' });
           filesSupported = navigator.canShare({ files: [testFile] });
@@ -61,98 +74,121 @@ export default function App() {
         canShareFiles: filesSupported,
         tested: true,
       });
-
-      if (!hasShare || !filesSupported) {
-        setShowFallbackOptions(true);
-      }
     }
 
     checkCapabilities();
   }, []);
 
-  // Sync recipient name into default message template if user wants
   const handleResetMessage = () => {
     setMessage(`Hi ${recipientName.trim() || 'there'}, hope you are doing well! Please have a look at this information.`);
   };
 
-  const handleShare = async () => {
+  /**
+   * Solution 2: Copy Poster Image to Clipboard & Open Direct WhatsApp Chat
+   */
+  const handleCopyImageAndOpenWhatsApp = async () => {
+    setIsProcessing(true);
     setStatusMessage(null);
-    setIsSharing(true);
 
     try {
-      // 1. Verify basic share support
-      if (typeof navigator === 'undefined' || !navigator.share) {
-        throw new Error(
-          'Web Share API is not supported on this browser or platform. Try opening this page in Chrome or Safari on an Android or iOS device over HTTPS or localhost.'
-        );
-      }
-
-      // 2. Fetch the campaign image
+      // 1. Fetch poster blob
       const response = await fetch(posterPath);
       if (!response.ok) {
-        throw new Error(`Failed to load poster image (${response.status} ${response.statusText}).`);
+        throw new Error('Could not load campaign poster.');
       }
-
       const blob = await response.blob();
 
-      // 3. Convert it into a JavaScript File object
+      // 2. Copy image to system clipboard
+      let didCopy = false;
+      if (navigator.clipboard && typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
+        try {
+          const item = new ClipboardItem({ [blob.type || 'image/png']: blob });
+          await navigator.clipboard.write([item]);
+          didCopy = true;
+          setImageCopied(true);
+          setTimeout(() => setImageCopied(false), 4000);
+        } catch (clipErr) {
+          console.warn('Image clipboard write failed:', clipErr);
+        }
+      }
+
+      // 3. Prepare direct WhatsApp link for Rahul Sharma
+      const fullMessage = `${message}\n\n🖼️ Poster Link: ${window.location.origin}${posterPath}`;
+      const waUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(fullMessage)}`;
+
+      setStatusMessage({
+        type: 'success',
+        text: didCopy
+          ? `📋 Poster copied to clipboard! Opening WhatsApp chat with ${recipientName}... Simply tap "Paste" in the chat box to send the poster.`
+          : `Opening WhatsApp chat with ${recipientName}...`,
+      });
+
+      // 4. Redirect directly to WhatsApp chat (bypasses popup blockers)
+      setTimeout(() => {
+        window.location.href = waUrl;
+      }, 500);
+
+    } catch (err: any) {
+      console.error(err);
+      setStatusMessage({
+        type: 'error',
+        text: err.message || 'An error occurred while preparing WhatsApp chat.',
+      });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  /**
+   * Fallback 1: Native Share Sheet (File Only so WhatsApp always appears)
+   */
+  const handleNativeShare = async () => {
+    setIsProcessing(true);
+    setStatusMessage(null);
+
+    try {
+      if (!navigator.share) {
+        throw new Error('Web Share API is not supported on this browser.');
+      }
+
+      const response = await fetch(posterPath);
+      const blob = await response.blob();
       const imageFile = new File([blob], 'campaign-poster.png', {
         type: blob.type || 'image/png',
         lastModified: Date.now(),
       });
 
-      // 4. Combine image and message into share data
-      const shareData: ShareData = {
-        title: 'Campaign Poster',
-        text: message,
-        files: [imageFile],
-      };
-
-      // 5. Use navigator.canShare() to verify image-sharing support
-      if (navigator.canShare) {
-        const canShareResult = navigator.canShare(shareData);
-        if (!canShareResult) {
-          // If files + text together fail, check if files alone are rejected
-          const canShareFilesOnly = navigator.canShare({ files: [imageFile] });
-          if (!canShareFilesOnly) {
-            throw new Error(
-              'Your browser does not support sharing image files via the Web Share API. You can use the fallback options below.'
-            );
-          } else {
-            throw new Error(
-              'Your browser does not allow sharing files combined with text. You can share the file or copy text separately.'
-            );
-          }
+      // Also copy text to clipboard so user can paste caption
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          await navigator.clipboard.writeText(message);
+        } catch (e) {
+          // ignore
         }
       }
 
-      // 6. Invoke navigator.share() to open native phone share menu
-      await navigator.share(shareData);
+      // Share files directly - avoids Android WhatsApp disappearance bug
+      await navigator.share({
+        files: [imageFile],
+      });
 
       setStatusMessage({
         type: 'success',
-        text: 'Native share menu opened! Select WhatsApp and choose your recipient to complete sending.',
+        text: 'Native share menu opened! Select WhatsApp and tap the contact to send.',
       });
     } catch (err: any) {
-      if (err.name === 'AbortError') {
-        setStatusMessage({
-          type: 'info',
-          text: 'Share sheet dismissed by user without sending.',
-        });
-      } else {
-        console.error('Share error:', err);
+      if (err.name !== 'AbortError') {
         setStatusMessage({
           type: 'error',
-          text: err.message || 'An error occurred while attempting to share.',
+          text: err.message || 'Share sheet failed.',
         });
-        setShowFallbackOptions(true);
       }
     } finally {
-      setIsSharing(false);
+      setIsProcessing(false);
     }
   };
 
-  const handleCopyText = async () => {
+  const handleCopyTextOnly = async () => {
     try {
       await navigator.clipboard.writeText(message);
       setCopiedText(true);
@@ -161,8 +197,6 @@ export default function App() {
       console.error('Copy failed', e);
     }
   };
-
-  const cleanPhone = whatsappNumber.replace(/[^0-9]/g, '');
 
   return (
     <div className="min-h-screen bg-white text-gray-900 pb-12">
@@ -173,35 +207,16 @@ export default function App() {
         {/* Header */}
         <header className="mb-6">
           <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-semibold bg-purple-50 text-[#580C99] border border-purple-100 mb-2">
-            <span className="w-2 h-2 rounded-full bg-[#580C99] animate-pulse"></span>
-            Web Share API
+            <Sparkles className="w-3.5 h-3.5" />
+            WhatsApp Direct Sharing
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-gray-900">
-            WhatsApp Image Sharing Demo
+            WhatsApp Image & Message Demo
           </h1>
           <p className="text-sm text-gray-500 mt-1">
-            Test sharing an actual image file with personalized text directly to WhatsApp using the browser's native share sheet.
+            Copy the poster to clipboard and launch directly into <strong>{recipientName}</strong>'s chat with zero contact searching.
           </p>
         </header>
-
-        {/* Security / Compatibility Warning if not secure or unsupported */}
-        {diagnostics.tested && (!diagnostics.isSecureContext || !diagnostics.canShareFiles) && (
-          <div className="mb-5 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2.5">
-            <ShieldAlert className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold text-amber-800">
-                {!diagnostics.isSecureContext
-                  ? 'HTTPS or Localhost Required'
-                  : 'Desktop Browser Notice'}
-              </p>
-              <p className="mt-0.5 text-amber-700">
-                {!diagnostics.isSecureContext
-                  ? 'Web Share API requires a secure origin (HTTPS) or localhost. On non-secure HTTP, file sharing is disabled.'
-                  : 'Your current browser does not support file sharing via Web Share API. For the real WhatsApp experience, test on a mobile phone (Android Chrome or iOS Safari). Fallback actions are provided below.'}
-              </p>
-            </div>
-          </div>
-        )}
 
         {/* Card: Campaign Poster Image */}
         <section className="mb-5 bg-white border border-gray-200 rounded-2xl p-4 shadow-sm">
@@ -210,7 +225,7 @@ export default function App() {
               Campaign Poster Image
             </h2>
             <span className="text-[11px] font-medium text-[#580C99] bg-purple-50 px-2 py-0.5 rounded-md border border-purple-100">
-              PNG File Asset
+              PNG Asset
             </span>
           </div>
 
@@ -223,14 +238,14 @@ export default function App() {
             />
           </div>
           <p className="text-[11px] text-gray-400 mt-2 text-center">
-            This actual image file is converted into a JavaScript <code className="bg-gray-100 px-1 py-0.5 rounded text-gray-700">File</code> object before sharing.
+            This image is copied to your clipboard and attached directly in WhatsApp.
           </p>
         </section>
 
         {/* Card: Recipient Details */}
         <section className="mb-5 bg-white border border-gray-200 rounded-2xl p-4 shadow-sm">
           <h2 className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">
-            Recipient Details
+            Target Recipient (Auto-Opened)
           </h2>
 
           <div className="space-y-3">
@@ -287,38 +302,44 @@ export default function App() {
             className="w-full text-sm px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#580C99] focus:bg-white transition resize-none leading-relaxed"
             placeholder="Type your message here..."
           />
-          <div className="flex justify-between items-center mt-1.5 text-[11px] text-gray-400">
-            <span>Sent as caption with the image</span>
-            <span>{message.length} characters</span>
-          </div>
         </section>
 
-        {/* Primary Action Button */}
-        <div className="mb-5">
+        {/* PRIMARY ACTION: Solution 2 Copy & Open */}
+        <div className="mb-6 space-y-3">
           <button
             type="button"
-            onClick={handleShare}
-            disabled={isSharing}
-            className="w-full flex items-center justify-center gap-2.5 bg-[#580C99] hover:bg-[#450978] active:scale-[0.99] text-white font-semibold text-base py-3.5 px-6 rounded-2xl shadow-sm transition disabled:opacity-60 disabled:cursor-not-allowed"
+            onClick={handleCopyImageAndOpenWhatsApp}
+            disabled={isProcessing}
+            className="w-full flex items-center justify-center gap-2.5 bg-[#580C99] hover:bg-[#450978] active:scale-[0.99] text-white font-semibold text-base py-4 px-6 rounded-2xl shadow-md transition disabled:opacity-60"
           >
-            {isSharing ? (
+            {isProcessing ? (
               <>
                 <svg className="animate-spin -ml-1 mr-2 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                   <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                 </svg>
-                Preparing Image & Share Sheet...
+                Copying & Opening WhatsApp...
               </>
             ) : (
               <>
-                <Share2 className="w-5 h-5 text-purple-200" />
-                Share Image + Message
+                <ClipboardCheck className="w-5 h-5 text-purple-200" />
+                Copy Poster & Open WhatsApp Chat
               </>
             )}
           </button>
-          <p className="text-[11px] text-gray-500 text-center mt-2">
-            Opens native phone share menu. Pick WhatsApp, then select <strong>{recipientName || 'Rahul Sharma'}</strong>.
-          </p>
+
+          {/* Quick Explanatory Helper Box */}
+          <div className="p-3 bg-purple-50 border border-purple-100 rounded-xl text-xs text-purple-900 leading-relaxed">
+            <p className="font-semibold text-[#580C99] flex items-center gap-1.5 mb-1">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              How Solution 2 Works:
+            </p>
+            <ol className="list-decimal list-inside space-y-0.5 text-gray-700">
+              <li>Copies the campaign poster to your phone's clipboard.</li>
+              <li>Opens <strong>{recipientName}</strong>'s WhatsApp chat directly with your message.</li>
+              <li>Tap the chat input and select <strong>"Paste"</strong> to send the full image file!</li>
+            </ol>
+          </div>
         </div>
 
         {/* Status Notification */}
@@ -329,8 +350,6 @@ export default function App() {
                 ? 'bg-green-50 border-green-200 text-green-900'
                 : statusMessage.type === 'error'
                 ? 'bg-red-50 border-red-200 text-red-900'
-                : statusMessage.type === 'warning'
-                ? 'bg-amber-50 border-amber-200 text-amber-900'
                 : 'bg-blue-50 border-blue-200 text-blue-900'
             }`}
           >
@@ -347,71 +366,53 @@ export default function App() {
           </div>
         )}
 
-        {/* Fallback Section (Displayed if requested or unsupported) */}
-        {(showFallbackOptions || !diagnostics.canShareFiles) && (
-          <section className="mb-6 bg-purple-50/50 border border-purple-100 rounded-2xl p-4">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[#580C99] mb-1">
-              Manual Fallback Options
-            </h3>
-            <p className="text-xs text-gray-600 mb-3 leading-relaxed">
-              If your current device or browser blocks file sharing via Web Share API, you can use these direct alternatives:
-            </p>
+        {/* Alternative Sharing Methods */}
+        <section className="mb-6 border-t border-gray-100 pt-5">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400 mb-3 text-center">
+            Alternative Sharing Options
+          </h3>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <a
-                href={posterPath}
-                download="campaign-poster.png"
-                className="flex items-center justify-center gap-2 px-3 py-2.5 bg-white border border-gray-200 hover:border-purple-300 rounded-xl text-xs font-medium text-gray-800 shadow-2xs hover:bg-purple-50/30 transition"
-              >
-                <Download className="w-4 h-4 text-[#580C99]" />
-                Download Poster
-              </a>
-
-              <button
-                type="button"
-                onClick={handleCopyText}
-                className="flex items-center justify-center gap-2 px-3 py-2.5 bg-white border border-gray-200 hover:border-purple-300 rounded-xl text-xs font-medium text-gray-800 shadow-2xs hover:bg-purple-50/30 transition"
-              >
-                <Copy className="w-4 h-4 text-[#580C99]" />
-                {copiedText ? 'Text Copied!' : 'Copy Message'}
-              </button>
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2.5">
+            <button
+              type="button"
+              onClick={handleNativeShare}
+              className="flex items-center justify-center gap-2 px-3 py-2.5 bg-gray-50 border border-gray-200 hover:bg-gray-100 rounded-xl text-xs font-medium text-gray-800 transition"
+            >
+              <Share2 className="w-4 h-4 text-[#580C99]" />
+              Share via Phone Menu
+            </button>
 
             <a
-              href={`https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-2.5 w-full flex items-center justify-center gap-2 px-3 py-2.5 bg-white border border-purple-200 hover:bg-purple-50/60 rounded-xl text-xs font-semibold text-[#580C99] shadow-2xs transition"
+              href={posterPath}
+              download="campaign-poster.png"
+              className="flex items-center justify-center gap-2 px-3 py-2.5 bg-gray-50 border border-gray-200 hover:bg-gray-100 rounded-xl text-xs font-medium text-gray-800 transition"
             >
-              <Phone className="w-4 h-4" />
-              Open WhatsApp with Text Only ({whatsappNumber})
+              <Download className="w-4 h-4 text-[#580C99]" />
+              Download Poster File
             </a>
-          </section>
-        )}
+          </div>
 
-        {/* Technical Specs & Diagnostics Footer */}
+          <a
+            href={`https://wa.me/${cleanPhone}?text=${encodeURIComponent(message + '\n\n' + window.location.origin + posterPath)}`}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2.5 bg-white border border-purple-200 hover:bg-purple-50 rounded-xl text-xs font-semibold text-[#580C99] transition shadow-2xs"
+          >
+            <Phone className="w-3.5 h-3.5" />
+            Open Chat Directly with Preview Link
+          </a>
+        </section>
+
+        {/* Technical Diagnostics */}
         <footer className="pt-4 border-t border-gray-100 text-[11px] text-gray-400 space-y-1.5">
           <div className="flex justify-between items-center">
-            <span>Secure Context (HTTPS/localhost):</span>
+            <span>Direct Recipient Phone:</span>
+            <span className="font-mono font-medium text-gray-700">+{cleanPhone}</span>
+          </div>
+          <div className="flex justify-between items-center">
+            <span>Secure Context (HTTPS):</span>
             <span className={`font-mono font-medium ${diagnostics.isSecureContext ? 'text-green-600' : 'text-red-500'}`}>
-              {diagnostics.isSecureContext ? 'Yes' : 'No'}
+              {diagnostics.isSecureContext ? 'Active' : 'No'}
             </span>
           </div>
-          <div className="flex justify-between items-center">
-            <span>Web Share API Support:</span>
-            <span className={`font-mono font-medium ${diagnostics.hasNavigatorShare ? 'text-green-600' : 'text-amber-600'}`}>
-              {diagnostics.hasNavigatorShare ? 'Supported' : 'Not Supported'}
-            </span>
-          </div>
-          <div className="flex justify-between items-center">
-            <span>File Sharing Support (canShare):</span>
-            <span className={`font-mono font-medium ${diagnostics.canShareFiles ? 'text-green-600' : 'text-amber-600'}`}>
-              {diagnostics.canShareFiles ? 'Supported' : 'Not Supported'}
-            </span>
-          </div>
-          <p className="pt-2 text-[10px] text-gray-400 leading-normal text-center">
-            Note: Mobile browsers (Chrome on Android, Safari on iOS) provide full native WhatsApp integration with image + caption attachment.
-          </p>
         </footer>
       </main>
     </div>
